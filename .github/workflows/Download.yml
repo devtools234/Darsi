@@ -1,80 +1,78 @@
-name: Download and Create Split ZIP
+name: Download and Split Extractable Archive (7z)
 
 on:
   workflow_dispatch:
     inputs:
       file_url:
-        description: "لینک مستقیم دانلود فایل"
+        description: "Direct download URL"
         required: true
         type: string
 
       target_folder:
-        description: "نام فولدر مقصد داخل ریپو"
+        description: "Destination folder inside repo"
         required: true
         type: string
 
-      source_name:
-        description: "نام فایل دانلودی"
+      archive_base_name:
+        description: "Archive base name (no extension)"
         required: true
-        default: "source.bin"
-        type: string
-
-      archive_name:
-        description: "نام فایل zip خروجی بدون پسوند"
-        required: true
-        default: "archive"
+        default: "package"
         type: string
 
 jobs:
-  download-and-split:
+  make-multipart-archive:
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install zip tools
+      - name: Install 7zip
         run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip
+          sudo apt-get install -y p7zip-full
 
-      - name: Prepare target folder
+      - name: Prepare target folder (clean)
         run: |
-          TARGET_FOLDER="${{ github.event.inputs.target_folder }}"
-          rm -rf "$TARGET_FOLDER"
-          mkdir -p "$TARGET_FOLDER"
+          F="${{ github.event.inputs.target_folder }}"
+          rm -rf "$F"
+          mkdir -p "$F/in"
+          mkdir -p "$F/out"
 
-      - name: Download file
+      - name: Download file into in/
         run: |
           URL="${{ github.event.inputs.file_url }}"
-          TARGET_FOLDER="${{ github.event.inputs.target_folder }}"
-          SOURCE_NAME="${{ github.event.inputs.source_name }}"
+          F="${{ github.event.inputs.target_folder }}"
 
-          echo "Downloading file..."
-          curl -L --fail --retry 3 --output "$TARGET_FOLDER/$SOURCE_NAME" "$URL"
+          cd "$F/in"
+          # -O: use remote filename, -J: respect Content-Disposition
+          curl -L -OJ "$URL" || curl -L "$URL" -o "source.bin"
 
-      - name: Create split zip archive
+          echo "Downloaded:"
+          ls -lh
+
+      - name: Create extractable multi-part 7z (90MB parts) into out/
         run: |
-          TARGET_FOLDER="${{ github.event.inputs.target_folder }}"
-          SOURCE_NAME="${{ github.event.inputs.source_name }}"
-          ARCHIVE_NAME="${{ github.event.inputs.archive_name }}"
+          F="${{ github.event.inputs.target_folder }}"
+          NAME="${{ github.event.inputs.archive_base_name }}"
 
-          cd "$TARGET_FOLDER"
+          cd "$F/in"
 
-          zip -s 90m -r "${ARCHIVE_NAME}.zip" "$SOURCE_NAME"
+          # -mx=0 means "store" (no compression). Set -mx=9 if you want compression.
+          7z a -t7z -mx=0 -v90m "../out/${NAME}.7z" ./*
 
-      - name: Remove original file
+          echo "Archive parts:"
+          ls -lh "../out"
+
+      - name: Replace folder contents with only parts
         run: |
-          TARGET_FOLDER="${{ github.event.inputs.target_folder }}"
-          SOURCE_NAME="${{ github.event.inputs.source_name }}"
-          rm -f "$TARGET_FOLDER/$SOURCE_NAME"
-
-      - name: Show output files
-        run: |
-          ls -lh "${{ github.event.inputs.target_folder }}"
+          F="${{ github.event.inputs.target_folder }}"
+          rm -rf "$F/in"
+          rm -rf "$F"/*.7z* 2>/dev/null || true
+          mv "$F/out/"* "$F/"
+          rmdir "$F/out"
 
       - name: Commit and push
         run: |
@@ -82,11 +80,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add "${{ github.event.inputs.target_folder }}"
-
           if git diff --cached --quiet; then
             echo "No changes to commit"
           else
-            git commit -m "Add split zip archive to ${{ github.event.inputs.target_folder }}"
+            git commit -m "Add multipart archive to ${{ github.event.inputs.target_folder }}"
             git push
           fi
-
